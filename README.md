@@ -93,9 +93,15 @@ docs/prior-art.md  先行OSSの調査と取り込み方針 (ライセンス付�
 ```bash
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/pytest -m "not integration"                # DB 不要の単体テスト
-MMRAG_DATABASE_URL=postgresql://mmrag:mmrag@localhost:5432/mmrag \
-  .venv/bin/pytest -m integration                    # Postgres を使う通しテスト (rag/shop スキーマを作り直します)
+MMRAG_TEST_ADMIN_URL=postgresql://mmrag:mmrag@localhost:5432/postgres \
+  .venv/bin/pytest -m integration                    # Postgres を使う通しテスト
 ```
+
+統合テストは安全のため、通常の接続先 `MMRAG_DATABASE_URL` は使いません。
+専用の管理用DSN `MMRAG_TEST_ADMIN_URL` を使って、テストごとに `mmrag_test_<ランダム>` という
+新しいDBを作り、そこだけで実行して最後に消します。既存のDBには DDL を流しません。
+`MMRAG_TEST_ADMIN_URL` が無い場合は接続せずにスキップし、`MMRAG_DATABASE_URL` と同じDBを
+指している場合は接続前に失敗します。
 
 ## ロードマップ
 

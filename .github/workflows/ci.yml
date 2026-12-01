@@ -15,8 +15,10 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: ${{ matrix.python-version }}
       - run: uv venv && uv pip install -e ".[dev]"
@@ -41,14 +43,20 @@ jobs:
           --health-timeout 3s
           --health-retries 30
     env:
-      MMRAG_DATABASE_URL: postgresql://mmrag:mmrag@localhost:5432/mmrag
+      # 統合テストは通常の MMRAG_DATABASE_URL を使わない。この管理用DSNで
+      # テストごとに mmrag_test_* の使い捨てDBを作り、終わったら消す。
+      MMRAG_TEST_ADMIN_URL: postgresql://mmrag:mmrag@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: "3.12"
       - run: uv venv && uv pip install -e ".[dev]"
-      - run: .venv/bin/pytest -m integration
+      # スキップで素通りしないよう、統合テストが実際に走ったことも確かめる
+      - run: set -o pipefail; .venv/bin/pytest -m integration -rs | tee integration.txt
+      - run: "! grep -q SKIPPED integration.txt"
 
   compose-smoke:
     # フェーズ0の完了条件: `docker compose up` でサンプルDBが立ち上がり、一通り動く
@@ -56,14 +64,16 @@ jobs:
     env:
       MMRAG_DATABASE_URL: postgresql://mmrag:mmrag@localhost:5432/mmrag
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: docker compose up -d --wait
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: "3.12"
       - run: uv venv && uv pip install -e .
       - run: .venv/bin/mmrag migrate
-      - run: .venv/bin/mmrag demo | tee demo.txt
+      - run: set -o pipefail; .venv/bin/mmrag demo | tee demo.txt
       - run: grep -q "shop.claim\[id=" demo.txt
       - if: failure()
         run: docker compose logs db
