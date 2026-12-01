@@ -54,8 +54,9 @@ def admin_url_from_env(env: Mapping[str, str]) -> str:
         raise MissingTestDatabase(f"{ADMIN_URL_ENV} が設定されていません{hint}")
     try:
         admin_target = _target(admin)
-    except psycopg.ProgrammingError as e:
-        raise UnsafeTestDatabase(f"{ADMIN_URL_ENV} を解釈できません: {e}") from e
+    except psycopg.ProgrammingError:
+        # DSN にはパスワードが含まれうるので、元の例外も DSN の中身も出さない
+        raise UnsafeTestDatabase(f"{ADMIN_URL_ENV} を解釈できません") from None
     if admin_target[2].startswith(TEST_DB_PREFIX):
         raise UnsafeTestDatabase(
             f"{ADMIN_URL_ENV} はテスト用DBではなく、"
@@ -65,9 +66,9 @@ def admin_url_from_env(env: Mapping[str, str]) -> str:
     if app:
         try:
             app_target = _target(app)
-        except psycopg.ProgrammingError as e:
-            # 比べられないなら安全とは言えないので止める
-            raise UnsafeTestDatabase(f"{APP_URL_ENV} を解釈できず、比較できません: {e}") from e
+        except psycopg.ProgrammingError:
+            # 比べられないなら安全とは言えないので止める (DSN の中身は出さない)
+            raise UnsafeTestDatabase(f"{APP_URL_ENV} を解釈できず、比較できません") from None
         if app_target == admin_target:
             raise UnsafeTestDatabase(
                 f"{ADMIN_URL_ENV} が {APP_URL_ENV} と同じDBを指しています。"
@@ -85,19 +86,23 @@ def isolated_database(
     admin_url: str,
     *,
     connect: Callable[..., Any] = psycopg.connect,
-) -> Iterator[str]:
-    """新しいDBを作って、その接続先を返す。抜けるときにそのDBだけを消す。"""
+) -> Iterator[Any]:
+    """新しいDBを作り、そこへの「確認済みの接続」を渡す。抜けるときにそのDBだけを消す。
+
+    渡す接続そのものに対して current_database() を確かめるので、ホストが複数あったり
+    接続がルーティングされたりして、確認とは別の接続が別のDBに繋がる心配がない。
+    呼び出し側はこの接続だけを使い、別の接続を開かないこと。
+    """
     name = new_test_db_name()
     assert name.startswith(TEST_DB_PREFIX)
     with connect(admin_url, autocommit=True) as admin:
         admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-    url = make_conninfo(admin_url, dbname=name)
     try:
-        with connect(url, autocommit=True) as check:
-            current = check.execute("SELECT current_database()").fetchone()[0]
-        if current != name:
-            raise UnsafeTestDatabase(f"作ったDB {name} ではなく {current} に接続しました")
-        yield url
+        with connect(make_conninfo(admin_url, dbname=name), autocommit=True) as conn:
+            current = conn.execute("SELECT current_database()").fetchone()[0]
+            if current != name:
+                raise UnsafeTestDatabase(f"作ったDB {name} ではなく {current} に接続しました")
+            yield conn
     finally:
         with connect(admin_url, autocommit=True) as admin:
             admin.execute(

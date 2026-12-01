@@ -26,7 +26,8 @@ def conn(admin_url):
     """テストごとに新しく作った使い捨てDBに、rag とサンプルDBを入れて渡す。"""
     from mmrag import catalog, migrate
 
-    with isolated_database(admin_url) as url, psycopg.connect(url, autocommit=True) as c:
+    # isolated_database が current_database() を確かめた接続そのものに DDL を流す
+    with isolated_database(admin_url) as c:
         migrate.migrate(c)
         migrate.load_sample(c)
         catalog.refresh_catalog(c, ["shop"])
