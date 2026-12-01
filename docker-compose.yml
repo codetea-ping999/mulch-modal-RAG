@@ -1,0 +1,22 @@
+# フェーズ0: `docker compose up -d` でサンプルDB入りの Postgres + pgvector が立ち上がる。
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: mmrag
+      POSTGRES_PASSWORD: mmrag
+      POSTGRES_DB: mmrag
+    ports:
+      - "${MMRAG_DB_PORT:-5432}:5432"
+    volumes:
+      - ./db:/mmrag/db:ro
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+      - mmrag-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mmrag -d mmrag"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  mmrag-data:

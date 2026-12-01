@@ -1,0 +1,20 @@
+mulch-modal-rag
+Copyright (c) 2026 mulch-modal-rag contributors
+
+本リポジトリは次の第三者成果物を含む、またはそれらに由来する部分を含みます。
+
+-------------------------------------------------------------------------------
+pgvector-python  https://github.com/pgvector/pgvector-python
+License: MIT  Copyright (c) 2021-2026 Andrew Kane
+Used in: db/migrations/0002_hybrid_search.sql
+  examples/hybrid_search/rrf.py の Reciprocal Rank Fusion の SQL 構成を元に改変。
+Full text: third_party/licenses/pgvector-python.LICENSE.txt
+-------------------------------------------------------------------------------
+
+次のものはコードを含まず、実行時の依存 (Docker イメージ / Python パッケージ) として
+利用するか、形式・設計の参考にしています。詳細は docs/prior-art.md を参照。
+
+- pgvector (PostgreSQL License)          Docker イメージ pgvector/pgvector:pg17
+- psycopg 3 (LGPL-3.0, 動的リンクで利用)  Python パッケージ psycopg
+- RAG-Anything (MIT)                      content list の入力形式に互換 (コード流用なし)
+- pgai (PostgreSQL License)               埋め込み同期キューの設計を参考 (コード流用なし)

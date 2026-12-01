@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-unit:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: uv venv && uv pip install -e ".[dev]"
+      - run: .venv/bin/ruff check .
+      - run: .venv/bin/ruff format --check .
+      - run: .venv/bin/pytest -m "not integration"
+
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: mmrag
+          POSTGRES_PASSWORD: mmrag
+          POSTGRES_DB: mmrag
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mmrag -d mmrag"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      MMRAG_DATABASE_URL: postgresql://mmrag:mmrag@localhost:5432/mmrag
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv venv && uv pip install -e ".[dev]"
+      - run: .venv/bin/pytest -m integration
+
+  compose-smoke:
+    # フェーズ0の完了条件: `docker compose up` でサンプルDBが立ち上がり、一通り動く
+    runs-on: ubuntu-latest
+    env:
+      MMRAG_DATABASE_URL: postgresql://mmrag:mmrag@localhost:5432/mmrag
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --wait
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv venv && uv pip install -e .
+      - run: .venv/bin/mmrag migrate
+      - run: .venv/bin/mmrag demo | tee demo.txt
+      - run: grep -q "shop.claim\[id=" demo.txt
+      - if: failure()
+        run: docker compose logs db

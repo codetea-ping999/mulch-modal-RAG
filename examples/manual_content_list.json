@@ -1,0 +1,6 @@
+[
+  {"type": "text", "text": "コードレス電気ケトル 取扱説明書", "page_idx": 0, "bbox": [72, 60, 520, 96]},
+  {"type": "text", "text": "保証期間は購入日から1年です。保証書と購入時のレシートを保管してください。", "page_idx": 0, "bbox": [72, 120, 520, 168]},
+  {"type": "image", "img_path": "images/kettle-power-button.png", "image_caption": ["図1 電源ボタンの位置"], "page_idx": 1, "bbox": [72, 80, 300, 260]},
+  {"type": "table", "table_body": "| 症状 | 確認すること |\n|---|---|\n| 電源が入らない | 電源プレートに本体が正しく置かれているか |\n| お湯が沸かない | 空焚き防止機能が働いていないか |", "table_caption": ["表1 故障かなと思ったら"], "page_idx": 2, "bbox": [72, 100, 520, 300]}
+]
