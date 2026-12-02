@@ -90,12 +90,30 @@ def test_bad_dsn_error_does_not_leak_secrets(env):
     assert SECRET not in _rendered(exc)
 
 
-class FakeConn:
-    """接続先と実行した SQL を記録するだけの偽接続。"""
+class FakeCluster:
+    """接続ごとに繋がるサーバーを差し替えられる偽の Postgres 群。
 
-    def __init__(self, log, url, current_db):
-        self.log, self.url, self.current_db = log, url, current_db
-        self.dbname = conninfo_to_dict(url).get("dbname")
+    routes: n 回目の connect() が繋がるサーバー名。足りなければ最後のものを使い続ける。
+    """
+
+    def __init__(self, routes, servers=("A", "B")):
+        self.routes = list(routes)
+        self.dbs = {s: {"postgres"} for s in servers}
+        self.sysid = {s: 1000 + i for i, s in enumerate(servers)}
+        self.log = []  # (接続番号, サーバー, DB, SQL)
+        self.connections = []
+
+    def connect(self, url, autocommit=False):
+        server = self.routes[min(len(self.connections), len(self.routes) - 1)]
+        conn = FakeConn(self, len(self.connections), server, conninfo_to_dict(url)["dbname"])
+        self.connections.append(conn)
+        return conn
+
+
+class FakeConn:
+    def __init__(self, cluster, number, server, dbname):
+        self.cluster, self.number, self.server, self.dbname = cluster, number, server, dbname
+        self._result = None
 
     def __enter__(self):
         return self
@@ -105,71 +123,120 @@ class FakeConn:
 
     def execute(self, query):
         text = query.as_string(None) if hasattr(query, "as_string") else query
-        self.log.append((self.dbname, text))
+        self.cluster.log.append((self.number, self.server, self.dbname, text))
+        dbs = self.cluster.dbs[self.server]
+        if text.startswith("CREATE DATABASE"):
+            dbs.add(text.split('"')[1])
+        elif text.startswith("DROP DATABASE"):
+            dbs.discard(text.split('"')[1])
+        elif "current_database()" in text:
+            self._result = self.dbname
+        elif "system_identifier" in text:
+            self._result = self.cluster.sysid[self.server]
         return self
 
     def fetchone(self):
-        return (self.current_db,)
+        return (self._result,)
 
 
-def fake_connect(log, test_db_answers=None):
-    """test_db_answers: テスト用DBへの n 回目の接続で current_database() が返す値。
-    None なら本当に繋いだ先の名前を返す。"""
-    answers = list(test_db_answers or [])
-    opened = []
+def _created_name(cluster):
+    return next(t.split('"')[1] for *_, t in cluster.log if t.startswith("CREATE DATABASE"))
 
-    def connect(url, autocommit=False):
-        db = conninfo_to_dict(url).get("dbname")
-        current = db
-        if db.startswith(TEST_DB_PREFIX):
-            opened.append(db)
-            if answers:
-                current = answers.pop(0) or db
-        return FakeConn(log, url, current)
 
-    connect.opened = opened
-    return connect
+def _ddl(cluster):
+    return [e for e in cluster.log if not e[3].startswith("SELECT")]
 
 
 def test_isolated_database_only_touches_the_db_it_created():
-    log = []
-    with isolated_database(ADMIN, connect=fake_connect(log)) as conn:
+    c = FakeCluster(["A"])
+    with isolated_database(ADMIN, connect=c.connect) as conn:
         name = conn.dbname
         assert name.startswith(TEST_DB_PREFIX)
         conn.execute("CREATE TABLE t ()")
-    assert log == [
-        ("postgres", f'CREATE DATABASE "{name}"'),
-        (name, "SELECT current_database()"),
-        (name, "CREATE TABLE t ()"),
-        ("postgres", f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'),
+    assert _ddl(c) == [
+        (0, "A", "postgres", f'CREATE DATABASE "{name}"'),
+        (1, "A", name, "CREATE TABLE t ()"),
+        (0, "A", "postgres", f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'),
     ]
+    assert c.dbs["A"] == {"postgres"}  # 作ったDBは残らない
+    # テスト用DBへの接続は確認済みの1本だけで、DDL もそこに流れる (2本目は開かない)
+    assert len(c.connections) == 2
+
+
+def test_admin_connection_is_never_reestablished():
+    """作成 (A) → テスト (A) → 削除の順で、削除用に管理用接続を張り直すと B に
+    繋がってしまう環境。張り直さず作成と同じ接続で消すので、A に DB が残らない。"""
+    c = FakeCluster(["A", "A", "B"])
+    with isolated_database(ADMIN, connect=c.connect):
+        pass
+    assert len(c.connections) == 2  # 管理用1本 + テスト用1本だけ
+    name = _created_name(c)
+    create = next(e for e in c.log if e[3].startswith("CREATE DATABASE"))
+    drop = next(e for e in c.log if e[3].startswith("DROP DATABASE"))
+    assert create[:2] == drop[:2] == (0, "A")
+    assert name not in c.dbs["A"] and c.dbs["B"] == {"postgres"}
+
+
+def test_drops_with_the_same_admin_connection_when_the_test_fails():
+    c = FakeCluster(["A"])
+    with pytest.raises(RuntimeError, match="boom"):
+        with isolated_database(ADMIN, connect=c.connect):
+            raise RuntimeError("boom")
+    assert len(c.connections) == 2
+    drop = next(e for e in c.log if e[3].startswith("DROP DATABASE"))
+    assert drop[:2] == (0, "A")
+    assert c.dbs["A"] == {"postgres"}
+
+
+def test_test_connection_on_another_server_is_refused():
+    """テスト用の接続だけが別サーバー (B) に繋がった場合、DDL を流さず止まり、
+    作成先 (A) で作ったDBだけを消す。"""
+    c = FakeCluster(["A", "B"])
+    with pytest.raises(UnsafeTestDatabase, match="別のサーバー"):
+        with isolated_database(ADMIN, connect=c.connect):
+            pytest.fail("別サーバーなのにテスト本体が実行された")
+    name = _created_name(c)
+    assert _ddl(c) == [
+        (0, "A", "postgres", f'CREATE DATABASE "{name}"'),
+        (0, "A", "postgres", f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'),
+    ]
+    assert c.dbs["A"] == {"postgres"}
 
 
 def test_isolated_database_stops_if_connected_db_differs():
-    log = []
+    c = FakeCluster(["A"])
+    original = c.connect
+
+    def connect(url, autocommit=False):
+        conn = original(url, autocommit)
+        if conn.number == 1:
+            conn.dbname = "mmrag"  # ルーティングで別DBに着いた
+        return conn
+
     with pytest.raises(UnsafeTestDatabase):
-        with isolated_database(ADMIN, connect=fake_connect(log, ["mmrag"])):
+        with isolated_database(ADMIN, connect=connect):
             pytest.fail("別のDBに繋がったのにテスト本体が実行された")
-    name = log[0][1].split('"')[1]
-    # 作ったDBを消すだけで、確認以外の SQL は流さない
-    assert [entry for entry in log if entry[1] != "SELECT current_database()"] == [
-        ("postgres", f'CREATE DATABASE "{name}"'),
-        ("postgres", f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'),
-    ]
+    name = _created_name(c)
+    assert all(e[2] != "mmrag" or e[3].startswith("SELECT") for e in c.log)
+    assert c.dbs["A"] == {"postgres"} and name
 
 
-def test_ddl_runs_on_the_verified_connection_not_a_second_one():
-    """確認用の接続は正しいDBに、2本目の接続だけが別DBに繋がる環境 (複数ホストや
-    接続ルーティング) を想定。確認した接続そのものを渡すので、2本目は開かれない。"""
-    log = []
-    connect = fake_connect(log, [None, "mmrag"])
-    with isolated_database(ADMIN, connect=connect) as conn:
-        name = conn.dbname
-        assert conn.execute("SELECT current_database()").fetchone()[0] == name
-        conn.execute("CREATE SCHEMA rag")
-    assert connect.opened == [name]  # テスト用DBへの接続は確認済みの1本だけ
-    assert (name, "CREATE SCHEMA rag") in log
-    assert all(db != "mmrag" for db, _ in log)
+@pytest.mark.parametrize(
+    "admin",
+    [
+        "postgresql://mmrag:mmrag@db1,db2:5432/postgres",
+        "host=db1,db2 dbname=postgres user=mmrag",
+        "hostaddr=10.0.0.1,10.0.0.2 dbname=postgres user=mmrag",
+    ],
+)
+def test_multi_host_admin_dsn_is_refused(admin):
+    with pytest.raises(UnsafeTestDatabase, match="複数"):
+        admin_url_from_env({"MMRAG_TEST_ADMIN_URL": admin})
+    c = FakeCluster(["A"])
+    with pytest.raises(UnsafeTestDatabase):
+        with isolated_database(admin, connect=c.connect):
+            pass
+    assert c.connections == []  # 接続もしない
 
 
 def test_integration_fixture_uses_the_yielded_connection():

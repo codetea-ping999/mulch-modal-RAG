@@ -8,7 +8,11 @@
 * 管理用DSNが通常の接続先と同じDBを指していれば、接続する前に止まる。
 * 管理用DSNでは `mmrag_test_<ランダム>` という新しいDBを作るだけで、既存DBには
   DDL を流さない。テストはその新しいDBだけを使い、終わったらそのDBだけを消す。
-* 新しいDBに接続したら、current_database() が作ったDB名と一致することを確かめてから使う。
+* 新しいDBへの接続は、current_database() が作ったDB名と一致し、かつ管理用接続と
+  同じクラスタ (pg_control_system().system_identifier が同じ) であることを確かめてから使う。
+* CREATE DATABASE から DROP DATABASE まで、管理用接続は1本を保ち続ける。張り直すと
+  別のホストに繋がって作ったDBを消し損ねるおそれがあるので、張り直しはしない。
+* 複数ホストを並べた DSN は、どこに繋がるかが接続ごとに変わりうるので受け付けない。
 """
 
 from __future__ import annotations
@@ -44,6 +48,11 @@ def _target(conninfo: str) -> tuple[str, str, str]:
     )
 
 
+def _is_multi_host(conninfo: str) -> bool:
+    d = conninfo_to_dict(conninfo)
+    return any("," in str(d.get(key) or "") for key in ("host", "hostaddr", "port"))
+
+
 def admin_url_from_env(env: Mapping[str, str]) -> str:
     """環境変数から管理用DSNを取り出して検証する。接続はしない。"""
     admin = env.get(ADMIN_URL_ENV, "").strip()
@@ -57,6 +66,10 @@ def admin_url_from_env(env: Mapping[str, str]) -> str:
     except psycopg.ProgrammingError:
         # DSN にはパスワードが含まれうるので、元の例外も DSN の中身も出さない
         raise UnsafeTestDatabase(f"{ADMIN_URL_ENV} を解釈できません") from None
+    if _is_multi_host(admin):
+        raise UnsafeTestDatabase(
+            f"{ADMIN_URL_ENV} に複数のホストは指定できません。1台のサーバーを指してください"
+        )
     if admin_target[2].startswith(TEST_DB_PREFIX):
         raise UnsafeTestDatabase(
             f"{ADMIN_URL_ENV} はテスト用DBではなく、"
@@ -81,6 +94,9 @@ def new_test_db_name() -> str:
     return TEST_DB_PREFIX + secrets.token_hex(6)
 
 
+_SYSTEM_ID_SQL = "SELECT system_identifier FROM pg_control_system()"
+
+
 @contextmanager
 def isolated_database(
     admin_url: str,
@@ -89,22 +105,29 @@ def isolated_database(
 ) -> Iterator[Any]:
     """新しいDBを作り、そこへの「確認済みの接続」を渡す。抜けるときにそのDBだけを消す。
 
-    渡す接続そのものに対して current_database() を確かめるので、ホストが複数あったり
-    接続がルーティングされたりして、確認とは別の接続が別のDBに繋がる心配がない。
-    呼び出し側はこの接続だけを使い、別の接続を開かないこと。
+    * 管理用接続は1本だけ開き、CREATE から DROP まで同じ接続を使う (張り直さない)
+    * 渡す接続は、current_database() が作ったDB名と一致し、管理用接続と同じクラスタで
+      あることを確かめたもの。呼び出し側はこの接続だけを使い、別の接続を開かないこと
     """
+    if _is_multi_host(admin_url):
+        raise UnsafeTestDatabase("複数ホストを指す DSN には対応していません")
     name = new_test_db_name()
     assert name.startswith(TEST_DB_PREFIX)
     with connect(admin_url, autocommit=True) as admin:
+        cluster = admin.execute(_SYSTEM_ID_SQL).fetchone()[0]
         admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-    try:
-        with connect(make_conninfo(admin_url, dbname=name), autocommit=True) as conn:
-            current = conn.execute("SELECT current_database()").fetchone()[0]
-            if current != name:
-                raise UnsafeTestDatabase(f"作ったDB {name} ではなく {current} に接続しました")
-            yield conn
-    finally:
-        with connect(admin_url, autocommit=True) as admin:
+        try:
+            with connect(make_conninfo(admin_url, dbname=name), autocommit=True) as conn:
+                current = conn.execute("SELECT current_database()").fetchone()[0]
+                if current != name:
+                    raise UnsafeTestDatabase(f"作ったDB {name} ではなく {current} に接続しました")
+                if conn.execute(_SYSTEM_ID_SQL).fetchone()[0] != cluster:
+                    raise UnsafeTestDatabase(
+                        f"テスト用DB {name} への接続が、作成したのと別のサーバーに繋がりました"
+                    )
+                yield conn
+        finally:
+            # 作成に使ったのと同じ管理用接続で消す。失敗しても張り直しはしない
             admin.execute(
                 sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
             )
