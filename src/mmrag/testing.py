@@ -39,6 +39,26 @@ class MissingTestDatabase(UnsafeTestDatabase):
     """専用の管理用DSNが設定されていない。"""
 
 
+class TestDatabaseCleanupError(RuntimeError):
+    """使い捨てDBを削除できなかった。database に残っている可能性のあるDB名を持つ。
+
+    メッセージには DB 名と失敗した例外の型名だけを入れ、DSN や元の例外の文言は含めない。
+    """
+
+    __test__ = False  # pytest に収集させない
+
+    def __init__(self, message: str, database: str) -> None:
+        super().__init__(message)
+        self.database = database
+
+
+def _cleanup_message(name: str, error: BaseException) -> str:
+    return (
+        f"使い捨てDB {name} を削除できませんでした ({type(error).__name__})。"
+        f"残っている場合は手動で DROP DATABASE {name} を実行してください"
+    )
+
+
 def _target(conninfo: str) -> tuple[str, str, str]:
     d = conninfo_to_dict(conninfo)
     return (
@@ -116,6 +136,7 @@ def isolated_database(
     with connect(admin_url, autocommit=True) as admin:
         cluster = admin.execute(_SYSTEM_ID_SQL).fetchone()[0]
         admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        body_error: BaseException | None = None
         try:
             with connect(make_conninfo(admin_url, dbname=name), autocommit=True) as conn:
                 current = conn.execute("SELECT current_database()").fetchone()[0]
@@ -126,8 +147,20 @@ def isolated_database(
                         f"テスト用DB {name} への接続が、作成したのと別のサーバーに繋がりました"
                     )
                 yield conn
+        except BaseException as e:
+            body_error = e
+            raise
         finally:
-            # 作成に使ったのと同じ管理用接続で消す。失敗しても張り直しはしない
-            admin.execute(
-                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
-            )
+            # 作成に使ったのと同じ管理用接続で消す。失敗しても張り直しや再試行はしない
+            # (使い捨て環境の残余リスク。DB名を知らせて手動で消してもらう)
+            try:
+                admin.execute(
+                    sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+                )
+            except Exception as drop_error:
+                message = _cleanup_message(name, drop_error)
+                if body_error is None:
+                    # 削除だけ失敗: 元の例外は文言に秘密情報を含みうるので繋がない
+                    raise TestDatabaseCleanupError(message, name) from None
+                # 本体も失敗: 本体の例外を主にしたまま、削除の失敗と残りうるDB名を書き添える
+                body_error.add_note(message)

@@ -9,6 +9,7 @@ from psycopg.conninfo import conninfo_to_dict
 from mmrag.testing import (
     TEST_DB_PREFIX,
     MissingTestDatabase,
+    TestDatabaseCleanupError,
     UnsafeTestDatabase,
     admin_url_from_env,
     isolated_database,
@@ -96,8 +97,9 @@ class FakeCluster:
     routes: n 回目の connect() が繋がるサーバー名。足りなければ最後のものを使い続ける。
     """
 
-    def __init__(self, routes, servers=("A", "B")):
+    def __init__(self, routes, servers=("A", "B"), drop_error=None):
         self.routes = list(routes)
+        self.drop_error = drop_error  # DROP DATABASE で送出する例外 (管理用接続の切断を模す)
         self.dbs = {s: {"postgres"} for s in servers}
         self.sysid = {s: 1000 + i for i, s in enumerate(servers)}
         self.log = []  # (接続番号, サーバー, DB, SQL)
@@ -128,6 +130,8 @@ class FakeConn:
         if text.startswith("CREATE DATABASE"):
             dbs.add(text.split('"')[1])
         elif text.startswith("DROP DATABASE"):
+            if self.cluster.drop_error is not None:
+                raise self.cluster.drop_error
             dbs.discard(text.split('"')[1])
         elif "current_database()" in text:
             self._result = self.dbname
@@ -219,6 +223,47 @@ def test_isolated_database_stops_if_connected_db_differs():
     name = _created_name(c)
     assert all(e[2] != "mmrag" or e[3].startswith("SELECT") for e in c.log)
     assert c.dbs["A"] == {"postgres"} and name
+
+
+class AdminConnectionLost(Exception):
+    """管理用接続の切断を模した例外。文言に秘密情報が入っている想定。"""
+
+
+def _lost():
+    return AdminConnectionLost(f"server closed the connection; dsn=password={SECRET}")
+
+
+SECRET_ADMIN = f"postgresql://mmrag:{SECRET}@localhost:5432/postgres"
+
+
+def test_drop_failure_alone_names_the_leftover_db_without_secrets():
+    c = FakeCluster(["A"], drop_error=_lost())
+    with pytest.raises(TestDatabaseCleanupError) as info:
+        with isolated_database(SECRET_ADMIN, connect=c.connect):
+            pass
+    exc = info.value
+    name = _created_name(c)
+    assert exc.database == name
+    assert name in str(exc) and "AdminConnectionLost" in str(exc)
+    # 元の例外は繋がず、DSN も元の文言も出さない
+    assert exc.__cause__ is None and exc.__suppress_context__
+    assert SECRET not in _rendered(exc)
+    assert name in c.dbs["A"]  # 実際に残っている (再接続・自動削除はしない)
+    assert len(c.connections) == 2
+
+
+def test_body_and_drop_failures_keep_the_body_error_primary():
+    c = FakeCluster(["A"], drop_error=_lost())
+    with pytest.raises(RuntimeError, match="boom") as info:
+        with isolated_database(SECRET_ADMIN, connect=c.connect):
+            raise RuntimeError("boom")
+    exc = info.value
+    name = _created_name(c)
+    assert type(exc) is RuntimeError  # 主例外は本体の失敗のまま
+    notes = "\n".join(getattr(exc, "__notes__", []))
+    assert name in notes and "AdminConnectionLost" in notes  # 後処理の失敗と残りうるDB名
+    assert SECRET not in _rendered(exc)
+    assert len(c.connections) == 2
 
 
 @pytest.mark.parametrize(

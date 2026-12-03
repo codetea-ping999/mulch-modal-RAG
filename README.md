@@ -103,6 +103,12 @@ MMRAG_TEST_ADMIN_URL=postgresql://mmrag:mmrag@localhost:5432/postgres \
 `MMRAG_TEST_ADMIN_URL` が無い場合は接続せずにスキップし、`MMRAG_DATABASE_URL` と同じDBを
 指している場合は接続前に失敗します。
 
+残余リスク: テストの途中で管理用接続が切れると、使い捨てDBを削除できずに残ることがあります。
+安全のため自動の再接続や再削除はしません。その場合は残ったDB名をエラー
+(`TestDatabaseCleanupError`、またはテスト失敗時の例外に添えられた注記) で知らせるので、
+手動で `DROP DATABASE mmrag_test_...` を実行してください。CI のような使い捨て環境では
+コンテナごと消えるので影響はありません。
+
 ## ロードマップ
 
 - **フェーズ0 土台** (このリポジトリの現状): スキーマ、サンプルDB、取り込み、座標付き検索、CI
