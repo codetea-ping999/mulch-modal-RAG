@@ -1,0 +1,3 @@
+# False positives: dummy password fixtures in tests
+21f39df66b4a8cf73525134a0c19cb03e682c4df:tests/test_testing_safety.py:generic-api-key:67
+abc54403d858861264ecfa893b63ee8cbf133f60:tests/test_testing_safety.py:generic-api-key:68
