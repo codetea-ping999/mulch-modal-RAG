@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="340" viewBox="0 0 960 340">
+<rect width="960" height="340" rx="20" fill="#102439"/>
+<g font-family="Arial,sans-serif">
+<text x="38" y="52" font-size="31" font-weight="600" fill="#f6f8ff">Trace a match to its source</text>
+<text x="690" y="50" font-size="17" font-weight="600" fill="#65ead7">FICTIONAL SHOP DATA</text>
+<text x="38" y="114" font-size="20" font-weight="600" fill="#afc6e1">01   Scope</text>
+<text x="348" y="114" font-size="20" font-weight="600" fill="#afc6e1">02   Rank</text>
+<text x="654" y="114" font-size="20" font-weight="600" fill="#afc6e1">03   Inspect</text>
+<text x="38" y="170" font-size="26" font-weight="600" fill="#f6f8ff">“cracked lid”</text>
+<text x="38" y="213" font-size="21" font-weight="600" fill="#65ead7">shop.product[id=42]</text>
+<path d="M265 181H300L330 146H345 M300 181L330 219H345 M513 146H540L574 181H630L620 171M630 181L620 191M513 219H540L574 181" fill="none" stroke="#65ead7" stroke-width="3" stroke-linecap="round"/>
+<text x="359" y="154" font-size="21" font-weight="600" fill="#f6f8ff">Keyword</text>
+<text x="359" y="226" font-size="21" font-weight="600" fill="#f6f8ff">Vector</text>
+<text x="550" y="154" font-size="17" font-weight="600" fill="#65ead7">RRF</text>
+<text x="654" y="170" font-size="26" font-weight="600" fill="#f6f8ff">Review #91</text>
+<text x="654" y="210" font-size="20" font-weight="600" fill="#f6f8ff">“The lid arrived cracked.”</text>
+<path d="M38 260H920" fill="none" stroke="#afc6e1" stroke-width="1" stroke-linecap="round"/>
+<text x="38" y="308" font-size="17" font-weight="600" fill="#afc6e1">SOURCE FIELD</text>
+<text x="230" y="308" font-size="26" font-weight="600" fill="#65ead7">shop.review[id=91].body</text>
+</g>
+</svg>

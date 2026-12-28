@@ -1,8 +1,12 @@
 # mulch-modal-rag
 
-**エンティティ接地型RAG (Entity-Grounded RAG)** の実装リポジトリです。
-ファイルの山ではなくデータベースを一次情報源にし、テキスト・画像・表・PDF を一つの仕組みで検索して、
-すべての答えを「行・セル・ページの領域」といった座標付きの根拠まで辿れるようにします。
+[English](README.en.md)
+
+![架空の商品42に対象を絞り、キーワードとベクトルの順位を統合しレビュー91の本文まで辿る例](docs/trace.svg)
+
+「蓋が割れていた」という記述はどの商品に対する、どのレビューにあるのか。商品を指定して検索し、結果の表名・主キー・列名から原文を確認できます。図のIDは架空で、付属デモとは異なります。
+
+[検索SQL](db/migrations/0002_hybrid_search.sql)はキーワードとベクトルの順位をRRFで統合します。既定のハッシュ埋め込みは動作確認用です。意味検索の精度は示せません。PDFの自動解析や画像埋め込みは今後の予定です。
 
 > 現在は **フェーズ0 (土台)** です。DB スキーマ、サンプルDB、取り込み、座標付きハイブリッド検索、CI までが入っています。
 > LLM によるクエリ計画と回答生成はフェーズ1で追加します。
@@ -18,6 +22,8 @@
 
 ## クイックスタート
 
+デモは接続先にマイグレーションとサンプルデータを書き込みます。既存DBを避け、信頼できるローカル環境でポート5432を専用に確保し、Composeの既定ポートを使ってください。
+
 必要なもの: Docker、Python 3.11 以上 (推奨は [uv](https://github.com/astral-sh/uv))。
 
 ```bash
@@ -26,7 +32,8 @@ docker compose up -d --wait
 
 # 2. Python パッケージを入れる
 uv venv && uv pip install -e ".[dev]"
-cp .env.example .env && export $(cat .env | xargs)
+export MMRAG_DATABASE_URL=postgresql://mmrag:mmrag@localhost:5432/mmrag
+export MMRAG_EMBEDDER=hashing
 
 # 3. サンプルDBで「目録 → 取り込み → 埋め込み → 検索」を一通り動かす
 .venv/bin/mmrag demo
@@ -47,7 +54,7 @@ cp .env.example .env && export $(cat .env | xargs)
 結果はすべて `shop.claim[id=4].body` のような座標付きです。2つ目の質問は、外部キーで商品 id=2 に
 紐づく証拠だけに先に絞ってから検索しています。
 
-個別のコマンドは `mmrag --help` を参照してください。
+下記は `source .venv/bin/activate` の実行後に使えます。個別のコマンドは `mmrag --help` を参照してください。
 
 ```bash
 mmrag catalog shop                         # 外部キーを辺として目録化
